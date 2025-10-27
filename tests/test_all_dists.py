@@ -14,15 +14,6 @@ from statsnb import StatsNB
 
 
 class TestAllSciPyDistributions:
-    """
-    极限测试：遍历所有 scipy.stats 连续分布
-    
-    测试目标：
-    1. 找出哪些分布能成功拟合
-    2. 记录失败原因
-    3. 比较不同分布的性能
-    4. 识别数值稳定性问题
-    """
 
     @pytest.fixture(scope='class')
     def complex_dataset(self):

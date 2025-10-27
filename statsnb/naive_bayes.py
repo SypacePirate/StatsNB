@@ -1,6 +1,5 @@
 import warnings
 from abc import ABCMeta, abstractmethod
-from numbers import Integral, Real
 
 import numpy as np
 from scipy.special import logsumexp
@@ -8,20 +7,15 @@ from scipy import stats
 
 from sklearn.base import BaseEstimator, ClassifierMixin, _fit_context
 from sklearn.naive_bayes import GaussianNB
-from sklearn.preprocessing import LabelBinarizer, binarize, label_binarize
-from sklearn.utils._param_validation import Interval
-from sklearn.utils.extmath import safe_sparse_dot
-from sklearn.utils.multiclass import _check_partial_fit_first_call
+from scipy.special import gammaln
 from sklearn.utils.validation import (
-    _check_n_features,
-    _check_sample_weight,
     check_is_fitted,
-    check_non_negative,
     validate_data,
 )
 
 __all__ = [
     "StatsNB",
+    "MomentNB"
 ]
 class _BaseNB(ClassifierMixin, BaseEstimator, metaclass=ABCMeta):
     """Abstract base class for naive Bayes estimators"""
@@ -129,9 +123,6 @@ class _BaseNB(ClassifierMixin, BaseEstimator, metaclass=ABCMeta):
             order, as they appear in the attribute :term:`classes_`.
         """
         return np.exp(self.predict_log_proba(X))
-
-class FastNB(GaussianNB):
-    pass
 class StatsNB(_BaseNB):
     """
     Naive Bayes classifier using any scipy.stats continuous dist_.
@@ -257,3 +248,104 @@ class StatsNB(_BaseNB):
     def _check_X(self, X):
         """Validate X, used only in predict* methods."""
         return validate_data(self, X, reset=False)
+
+class MomentNB(GaussianNB):
+    _SUPPORTED_DISTS = ['norm', 'gamma', 'expon', 'laplace']
+
+    def __init__(self, *, dist='norm', priors=None, var_smoothing=1e-9):
+        if dist not in self._SUPPORTED_DISTS:
+            raise ValueError(
+                f"'{dist}' is not supported. "
+                f"Supported distributions: {self._SUPPORTED_DISTS}. "
+                f"For other distributions, use MLEDistNB."
+            )
+        self.dist = dist
+        self.priors = priors
+        self.var_smoothing = var_smoothing
+
+    def _joint_log_likelihood(self, X):
+        jll_funcs = {
+        'norm': self._jll_normal,
+        'gamma': self._jll_gamma,
+        'expon': self._jll_exponential,
+        'laplace': self._jll_laplace,
+    }
+        return jll_funcs[self.dist](X)
+
+
+    def _jll_normal(self, X):
+        """Normal distribution"""
+        joint_log_likelihood = []
+
+        for i in range(len(self.classes_)):
+            jointi = np.log(self.class_prior_[i])
+            mu = self.theta_[i, :]
+            var = self.var_[i, :]
+
+            n_ij = -0.5 * np.sum(np.log(2.0 * np.pi * var))
+            n_ij -= 0.5 * np.sum(((X - mu) ** 2) / var, axis=1)
+
+            joint_log_likelihood.append(jointi + n_ij)
+
+        return np.array(joint_log_likelihood).T
+
+    def _jll_gamma(self, X):
+        """Gamma distribution"""
+        joint_log_likelihood = []
+
+        for i in range(len(self.classes_)):
+            jointi = np.log(self.class_prior_[i])
+            mu = self.theta_[i, :]
+            var = self.var_[i, :]
+
+            shape = mu ** 2 / var
+            scale = var / mu
+
+            log_likelihood = np.zeros(X.shape[0])
+
+            for j in range(X.shape[1]):
+                k = shape[j]
+                theta = scale[j]
+                x = np.maximum(X[:, j], 1e-10)
+
+                log_likelihood += (
+                        (k - 1) * np.log(x)
+                        - x / theta
+                        - k * np.log(theta)
+                        - gammaln(k)
+                )
+
+            joint_log_likelihood.append(jointi + log_likelihood)
+
+        return np.array(joint_log_likelihood).T
+
+    def _jll_exponential(self, X):
+        """Exponential distribution"""
+        joint_log_likelihood = []
+
+        for i in range(len(self.classes_)):
+            jointi = np.log(self.class_prior_[i])
+            mu = self.theta_[i, :]
+
+            log_likelihood = -np.sum(np.log(mu)) - np.sum(X / mu, axis=1)
+
+            joint_log_likelihood.append(jointi + log_likelihood)
+
+        return np.array(joint_log_likelihood).T
+
+    def _jll_laplace(self, X):
+        """Laplace distribution"""
+        joint_log_likelihood = []
+
+        for i in range(len(self.classes_)):
+            jointi = np.log(self.class_prior_[i])
+            mu = self.theta_[i, :]
+            var = self.var_[i, :]
+            b = np.sqrt(var / 2)
+
+            n_ij = -np.sum(np.log(2 * b))
+            n_ij -= np.sum(np.abs(X - mu) / b, axis=1)
+
+            joint_log_likelihood.append(jointi + n_ij)
+
+        return np.array(joint_log_likelihood).T
